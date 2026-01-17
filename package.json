@@ -1,0 +1,47 @@
+{
+  "name": "jira-to-pr-mcp",
+  "version": "1.0.0",
+  "description": "MCP Server for automating Jira ticket to GitHub PR workflow with Claude Code",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx watch src/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint src --ext .ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "mcp",
+    "jira",
+    "github",
+    "workflow",
+    "automation",
+    "claude-code"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@octokit/rest": "^20.0.0",
+    "dotenv": "^16.4.0",
+    "jira.js": "^4.0.0",
+    "pg": "^8.11.0",
+    "pino": "^9.0.0",
+    "pino-pretty": "^11.0.0",
+    "simple-git": "^3.22.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/pg": "^8.11.0",
+    "tsx": "^4.7.0",
+    "typescript": "^5.4.0",
+    "vitest": "^2.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

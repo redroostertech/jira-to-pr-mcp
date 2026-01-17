@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "jira-to-pr": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "/Users/michaelwestbrooksii/Documents/LanaAI/jira-to-pr-mcp/dist/index.js"
+      ],
+      "env": {}
+    }
+  }
+}
