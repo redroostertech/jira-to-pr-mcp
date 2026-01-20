@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { logger } from '../../utils/logger.js';
 import { JiraClient } from '../../integrations/jira/client.js';
 import { getConfig } from '../../config/index.js';
+import { getMcpImageMimeType } from '../../utils/image-utils.js';
 
 let jiraClient: JiraClient | null = null;
 
@@ -28,9 +29,10 @@ export function registerJiraTools(server: McpServer): void {
       ticketKey: z.string().describe('Jira ticket key (e.g., PROJ-123)'),
       includeAttachments: z.boolean().default(true).describe('Include attachments and screenshots'),
       includeComments: z.boolean().default(true).describe('Include ticket comments'),
+      includeImages: z.boolean().default(true).describe('Download and include image attachments as ImageContent'),
     },
-    async ({ ticketKey, includeAttachments, includeComments }) => {
-      logger.info('Fetching Jira ticket', { ticketKey });
+    async ({ ticketKey, includeAttachments, includeComments, includeImages }) => {
+      logger.info('Fetching Jira ticket', { ticketKey, includeImages });
 
       try {
         const client = getJiraClient();
@@ -39,14 +41,55 @@ export function registerJiraTools(server: McpServer): void {
           includeComments,
         });
 
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify(ticket, null, 2),
-            },
-          ],
-        };
+        // Build response content array
+        const content: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; data: string; mimeType: string }
+        > = [
+          {
+            type: 'text',
+            text: JSON.stringify(ticket, null, 2),
+          },
+        ];
+
+        // Download and include image attachments if requested
+        if (includeImages && includeAttachments && ticket.attachments.length > 0) {
+          logger.info('Downloading image attachments', {
+            ticketKey,
+            attachmentCount: ticket.attachments.length,
+          });
+
+          const downloadResults = await client.downloadImageAttachments(
+            ticket.attachments
+          );
+
+          // Add successful downloads as ImageContent blocks
+          for (const result of downloadResults) {
+            if (result.success && result.imageContent) {
+              content.push({
+                type: 'image',
+                data: result.imageContent.base64Data,
+                mimeType: getMcpImageMimeType(result.imageContent.mimeType),
+              });
+              content.push({
+                type: 'text',
+                text: `[Image: ${result.imageContent.filename}]`,
+              });
+            } else if (result.skipped) {
+              logger.debug('Skipped attachment', {
+                filename: result.attachment.filename,
+                reason: result.skipReason,
+              });
+            } else if (result.error) {
+              content.push({
+                type: 'text',
+                text: `[Image download failed: ${result.attachment.filename} - ${result.error}]`,
+              });
+            }
+          }
+        }
+
+        return { content };
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         logger.error('Failed to fetch Jira ticket', { ticketKey, error: message });

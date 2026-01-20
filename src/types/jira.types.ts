@@ -11,6 +11,29 @@ export interface JiraAttachment {
 }
 
 /**
+ * Downloaded image content with base64 data
+ */
+export interface JiraImageContent {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  base64Data: string;
+  size: number;
+}
+
+/**
+ * Result wrapper for attachment download operations
+ */
+export interface AttachmentDownloadResult {
+  success: boolean;
+  attachment: JiraAttachment;
+  imageContent?: JiraImageContent;
+  error?: string;
+  skipped?: boolean;
+  skipReason?: string;
+}
+
+/**
  * Jira comment
  */
 export interface JiraComment {

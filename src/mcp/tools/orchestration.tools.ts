@@ -4,6 +4,7 @@ import { logger } from '../../utils/logger.js';
 import { WorkflowEngine } from '../../workflow/engine.js';
 import { JiraClient } from '../../integrations/jira/client.js';
 import { getConfig } from '../../config/index.js';
+import { getMcpImageMimeType } from '../../utils/image-utils.js';
 
 let workflowEngine: WorkflowEngine | null = null;
 let jiraClient: JiraClient | null = null;
@@ -59,14 +60,19 @@ Use this as the single entry point when given a ticket to implement.`,
           includeComments: true,
         });
 
-        // 2. Start the workflow
+        // 2. Download image attachments
+        const imageResults = ticket.attachments.length > 0
+          ? await client.downloadImageAttachments(ticket.attachments)
+          : [];
+
+        // 3. Start the workflow
         const engine = await getWorkflowEngine();
         const workflow = await engine.startWorkflow(ticketKey, repositoryPath, {
           dryRun,
           requireApproval: requireApproval || [],
         });
 
-        // 3. Build comprehensive response with all stage instructions
+        // 4. Build comprehensive response with all stage instructions
         const approvalGates = workflow.options.requireApproval.length > 0
           ? `\n**Approval Gates:** ${workflow.options.requireApproval.join(', ')}`
           : '';
@@ -231,14 +237,38 @@ workflow_status(workflowId="${workflow.workflowId}")
 **BEGIN EXECUTION: Start with Stage 1 actions above.**
 `;
 
-        return {
-          content: [
-            {
+        // Build content array with text and images
+        const content: Array<
+          | { type: 'text'; text: string }
+          | { type: 'image'; data: string; mimeType: string }
+        > = [
+          {
+            type: 'text',
+            text: response,
+          },
+        ];
+
+        // Add downloaded images to content
+        for (const result of imageResults) {
+          if (result.success && result.imageContent) {
+            content.push({
+              type: 'image',
+              data: result.imageContent.base64Data,
+              mimeType: getMcpImageMimeType(result.imageContent.mimeType),
+            });
+            content.push({
               type: 'text',
-              text: response,
-            },
-          ],
-        };
+              text: `[Attachment Image: ${result.imageContent.filename}]`,
+            });
+          } else if (result.error) {
+            content.push({
+              type: 'text',
+              text: `[Image download failed: ${result.attachment.filename} - ${result.error}]`,
+            });
+          }
+        }
+
+        return { content };
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         logger.error('Failed to begin development work', { ticketKey, error: message });

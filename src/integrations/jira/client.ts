@@ -1,11 +1,18 @@
 import { Version3Client } from 'jira.js';
 import { logger } from '../../utils/logger.js';
+import { adfToPlainText } from '../../utils/adf-parser.js';
 import { JiraError } from '../../errors/index.js';
+import {
+  isSupportedImageType,
+  IMAGE_DOWNLOAD_DEFAULTS,
+} from '../../utils/image-utils.js';
 import type { JiraConfig } from '../../types/config.types.js';
 import type {
   JiraTicket,
   JiraAttachment,
   JiraComment,
+  JiraImageContent,
+  AttachmentDownloadResult,
 } from '../../types/jira.types.js';
 
 /**
@@ -13,8 +20,10 @@ import type {
  */
 export class JiraClient {
   private client: Version3Client;
+  private config: JiraConfig;
 
   constructor(config: JiraConfig) {
+    this.config = config;
     this.client = new Version3Client({
       host: config.baseUrl,
       authentication: {
@@ -62,7 +71,7 @@ export class JiraClient {
         ? ((fields.comment as { comments?: Array<Record<string, unknown>> })?.comments || []).map((c) => ({
             id: String(c.id),
             author: String((c.author as Record<string, unknown>)?.displayName || 'Unknown'),
-            body: String(c.body),
+            body: adfToPlainText(c.body),
             created: String(c.created),
             updated: String(c.updated),
           }))
@@ -77,7 +86,7 @@ export class JiraClient {
       const ticket: JiraTicket = {
         key: issue.key,
         summary: String(fields.summary || ''),
-        description: fields.description ? String(fields.description) : null,
+        description: fields.description ? adfToPlainText(fields.description) : null,
         status: String((fields.status as Record<string, unknown>)?.name || 'Unknown'),
         priority: String((fields.priority as Record<string, unknown>)?.name || 'Medium'),
         assignee: (fields.assignee as Record<string, unknown>)?.displayName
@@ -90,7 +99,7 @@ export class JiraClient {
         ),
         attachments,
         comments,
-        acceptanceCriteria: acceptanceCriteria ? String(acceptanceCriteria) : null,
+        acceptanceCriteria: acceptanceCriteria ? adfToPlainText(acceptanceCriteria) : null,
         storyPoints: storyPoints ? Number(storyPoints) : null,
         epicLink: fields.epicLink ? String(fields.epicLink) : null,
         parentKey: (fields.parent as Record<string, unknown>)?.key
@@ -333,6 +342,153 @@ export class JiraClient {
       logger.error('Failed to get transitions', { ticketKey, error: message });
       throw new JiraError(`Failed to get transitions for ${ticketKey}: ${message}`, 500, ticketKey);
     }
+  }
+
+  /**
+   * Downloads a single image attachment and returns base64 data
+   */
+  async downloadAttachment(
+    attachment: JiraAttachment,
+    maxSizeMB: number = IMAGE_DOWNLOAD_DEFAULTS.maxSizeMB
+  ): Promise<AttachmentDownloadResult> {
+    // Skip non-image types
+    if (!isSupportedImageType(attachment.mimeType)) {
+      return {
+        success: false,
+        attachment,
+        skipped: true,
+        skipReason: `Not a supported image type: ${attachment.mimeType}`,
+      };
+    }
+
+    // Check size limit
+    const maxSizeBytes = maxSizeMB * 1024 * 1024;
+    if (attachment.size > maxSizeBytes) {
+      logger.warn('Skipping large image attachment', {
+        filename: attachment.filename,
+        size: attachment.size,
+        maxSize: maxSizeBytes,
+      });
+      return {
+        success: false,
+        attachment,
+        skipped: true,
+        skipReason: `Image too large: ${(attachment.size / (1024 * 1024)).toFixed(2)}MB exceeds ${maxSizeMB}MB limit`,
+      };
+    }
+
+    try {
+      logger.debug('Downloading attachment', {
+        filename: attachment.filename,
+        size: attachment.size,
+      });
+
+      // Create Basic auth header
+      const authString = Buffer.from(
+        `${this.config.email}:${this.config.apiToken}`
+      ).toString('base64');
+
+      // Fetch the attachment content
+      const response = await fetch(attachment.url, {
+        headers: {
+          Authorization: `Basic ${authString}`,
+          Accept: attachment.mimeType,
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      // Convert to base64
+      const arrayBuffer = await response.arrayBuffer();
+      const base64Data = Buffer.from(arrayBuffer).toString('base64');
+
+      const imageContent: JiraImageContent = {
+        attachmentId: attachment.id,
+        filename: attachment.filename,
+        mimeType: attachment.mimeType,
+        base64Data,
+        size: attachment.size,
+      };
+
+      logger.debug('Downloaded attachment', {
+        filename: attachment.filename,
+        base64Length: base64Data.length,
+      });
+
+      return {
+        success: true,
+        attachment,
+        imageContent,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      logger.error('Failed to download attachment', {
+        filename: attachment.filename,
+        error: message,
+      });
+      return {
+        success: false,
+        attachment,
+        error: `Failed to download: ${message}`,
+      };
+    }
+  }
+
+  /**
+   * Downloads multiple image attachments with limits
+   */
+  async downloadImageAttachments(
+    attachments: JiraAttachment[],
+    options: {
+      maxSizeMB?: number;
+      maxImages?: number;
+    } = {}
+  ): Promise<AttachmentDownloadResult[]> {
+    const {
+      maxSizeMB = IMAGE_DOWNLOAD_DEFAULTS.maxSizeMB,
+      maxImages = IMAGE_DOWNLOAD_DEFAULTS.maxImagesPerTicket,
+    } = options;
+
+    // Filter to only image attachments first
+    const imageAttachments = attachments.filter((a) =>
+      isSupportedImageType(a.mimeType)
+    );
+
+    // Limit the number of images to download
+    const attachmentsToDownload = imageAttachments.slice(0, maxImages);
+
+    if (imageAttachments.length > maxImages) {
+      logger.warn('Too many image attachments, limiting', {
+        total: imageAttachments.length,
+        limit: maxImages,
+      });
+    }
+
+    logger.info('Downloading image attachments', {
+      total: attachmentsToDownload.length,
+      maxSizeMB,
+    });
+
+    // Download all images in parallel
+    const results = await Promise.all(
+      attachmentsToDownload.map((attachment) =>
+        this.downloadAttachment(attachment, maxSizeMB)
+      )
+    );
+
+    const successful = results.filter((r) => r.success).length;
+    const skipped = results.filter((r) => r.skipped).length;
+    const failed = results.filter((r) => !r.success && !r.skipped).length;
+
+    logger.info('Image attachment download complete', {
+      successful,
+      skipped,
+      failed,
+    });
+
+    return results;
   }
 
   /**
